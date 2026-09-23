@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>手势粒子星云</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #05070f; }
+  body { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; color: #cfe8ff; }
+  #scene { position: fixed; inset: 0; }
+  #hud {
+    position: fixed; inset: 0; pointer-events: none;
+    display: flex; flex-direction: column; justify-content: space-between; align-items: center;
+    padding: 22px;
+  }
+  .tip {
+    text-align: center; font-size: 14px; letter-spacing: .5px;
+    color: rgba(190, 225, 255, .78); text-shadow: 0 0 12px rgba(80, 170, 255, .35);
+  }
+  .tip b { color: #9fe0ff; }
+  #status {
+    padding: 9px 16px; border-radius: 999px;
+    background: rgba(8, 16, 32, .55); border: 1px solid rgba(120, 200, 255, .25);
+    backdrop-filter: blur(8px); font-size: 13px;
+    transition: opacity .25s;
+  }
+  #debug {
+    position: fixed; top: 14px; right: 14px; pointer-events: none;
+    padding: 8px 10px; border-radius: 10px; font: 12px/1.6 "Cascadia Mono", Consolas, monospace;
+    color: #a9d9ff; background: rgba(8, 16, 32, .5); border: 1px solid rgba(120, 200, 255, .18);
+    white-space: pre-line; text-align: right;
+  }
+  #overlay {
+    position: fixed; inset: 0; z-index: 10; pointer-events: auto;
+    display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(circle at 50% 40%, rgba(20, 35, 70, .55), rgba(5, 7, 15, .96));
+  }
+  .card {
+    text-align: center; max-width: 460px; padding: 34px 30px;
+    border: 1px solid rgba(120, 200, 255, .22); border-radius: 22px;
+    background: rgba(10, 18, 34, .68); backdrop-filter: blur(14px);
+    box-shadow: 0 0 60px rgba(40, 120, 220, .22);
+  }
+  .card h1 { font-size: 24px; font-weight: 600; margin-bottom: 10px; color: #eaf6ff; }
+  .card p { font-size: 14px; line-height: 1.8; color: #b9d6ef; margin: 8px 0; }
+  .gestures { text-align: left; margin: 16px auto; width: fit-content; }
+  .gestures span { display: block; }
+  #start {
+    margin-top: 18px; padding: 12px 30px; font-size: 16px; cursor: pointer;
+    color: #06101f; background: linear-gradient(135deg, #8fe0ff, #5f8bff);
+    border: 0; border-radius: 999px; font-weight: 600; letter-spacing: 1px;
+    box-shadow: 0 0 24px rgba(90, 160, 255, .5);
+    transition: transform .15s, box-shadow .15s;
+  }
+  #start:hover { transform: translateY(-2px); box-shadow: 0 0 34px rgba(110, 180, 255, .7); }
+  #start:active { transform: translateY(0); }
+  .hint { margin-top: 14px; font-size: 12px; color: #7f9db8; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js"></script>
+</head>
+<body>
+<canvas id="scene"></canvas>
+
+<div id="hud">
+  <div class="tip">👋 将手放入摄像头画面<br><b>捏合指尖</b> 吸聚粒子 · <b>张手</b> 推开粒子</div>
+  <div id="status">等待启动…</div>
+</div>
+<div id="debug"></div>
+
+<div id="overlay">
+  <div class="card">
+    <h1>手势粒子星云</h1>
+    <p>实时摄像头捕捉手部姿态，指尖坐标映射为 3D 空间控制点，操控发光粒子星云。</p>
+    <div class="gestures">
+      <span>🤏 <b>捏合</b> —— 将粒子吸入指尖漩涡</span>
+      <span>🖐 <b>张手</b> —— 将粒子向外推开</span>
+    </div>
+    <button id="start">开启摄像头</button>
+    <p class="hint">浏览器会请求摄像头权限；若无法开启，请使用 localhost 或 HTTPS 环境访问。</p>
+  </div>
+</div>
+
+<video id="video" playsinline muted style="position:absolute; width:1px; height:1px; opacity:0; pointer-events:none;"></video>
+
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+const canvas = document.getElementById('scene');
+const statusEl = document.getElementById('status');
+const video = document.getElementById('video');
+
+/* ---------- Three.js 场景 ---------- */
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x05070f);
+scene.fog = new THREE.FogExp2(0x05070f, 0.012);
+
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 0, 16);
+
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 1.25, 0.45, 0.82);
+composer.addPass(bloom);
+
+/* ---------- 粒子星云 ---------- */
+const COUNT = 4200;
+const positions = new Float32Array(COUNT * 3);
+const colors = new Float32Array(COUNT * 3);
+const velocity = new Float32Array(COUNT * 3);
+const palette = [new THREE.Color('#4fc3ff'), new THREE.Color('#7c6bff'), new THREE.Color('#ff5aa0'), new THREE.Color('#00e5a0')];
+const c = new THREE.Color();
+
+for (let i = 0; i < COUNT; i++) {
+  const r = 2.5 + Math.pow(Math.random(), 0.7) * 8.5;
+  const theta = Math.random() * Math.PI * 2;
+  const phi = Math.acos(2 * Math.random() - 1);
+  positions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+  positions[i * 3 + 1] = r * Math.sin(phi) * Math.sin(theta) * 0.55;
+  positions[i * 3 + 2] = r * Math.cos(phi) * 1.35;
+
+  c.copy(palette[(Math.random() * palette.length) | 0]);
+  c.offsetHSL((Math.random() - 0.5) * 0.12, 0, (Math.random() - 0.5) * 0.2);
+  colors[i * 3] = c.r; colors[i * 3 + 1] = c.g; colors[i * 3 + 2] = c.b;
+
+  const p = new THREE.Vector3().fromArray(positions, i * 3);
+  const t = new THREE.Vector3(-p.y, p.x, p.z * 0.35).normalize().multiplyScalar(0.35 + Math.random() * 0.4);
+  velocity[i * 3] = t.x; velocity[i * 3 + 1] = t.y; velocity[i * 3 + 2] = t.z;
+}
+
+const geometry = new THREE.BufferGeometry();
+geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+const material = new THREE.PointsMaterial({
+  size: 0.09, vertexColors: true, transparent: true, depthWrite: false,
+  blending: THREE.AdditiveBlending, sizeAttenuation: true
+});
+const points = new THREE.Points(geometry, material);
+scene.add(points);
+
+const handGlow = new THREE.Mesh(
+  new THREE.SphereGeometry(0.22, 16, 16),
+  new THREE.MeshBasicMaterial({ color: 0x7fe6ff, transparent: true, opacity: 0.9 })
+);
+handGlow.visible = false;
+scene.add(handGlow);
+
+/* ---------- 手势状态 ---------- */
+let latestLandmarks = null;
+const hand = { active: false, x: 0, y: 0, z: 0, mode: 'none', modeFrames: 1 };
+const debugEl = document.getElementById('debug');
+
+function landmarkVector(lm) { return new THREE.Vector3(lm.x, lm.y, lm.z); }
+
+function dist2(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+
+function processHands(landmarks, dt) {
+  const lm = landmarks;
+  const pinchDist = dist2(lm[4], lm[8]);
+  const pinchBase = dist2(lm[2], lm[5]) + 0.001;
+  const pinchRatio = pinchDist / pinchBase;
+
+  let extended = 0;
+  const fingers = [[5, 6, 8], [9, 10, 12], [13, 14, 16], [17, 18, 20]];
+  for (const [mcp, pip, tip] of fingers) {
+    const ext = dist2(lm[tip], lm[mcp]) / (dist2(lm[pip], lm[mcp]) + 0.001);
+    if (ext > 1.15) extended++;
+  }
+
+  const candidate = (pinchDist < 0.09 || pinchRatio < 0.68) ? 'pinch'
+    : (extended >= 2 ? 'open' : 'none');
+  if (candidate === hand.mode) hand.modeFrames = Math.min(hand.modeFrames + 1, 8);
+  else {
+    hand.modeFrames--;
+    if (hand.modeFrames <= 0) { hand.mode = candidate; hand.modeFrames = 1; }
+  }
+
+  const palm = new THREE.Vector3();
+  [0, 5, 9, 13, 17].forEach(i => palm.add(landmarkVector(lm[i])));
+  palm.divideScalar(5);
+
+  const focus = hand.mode === 'pinch'
+    ? new THREE.Vector3((lm[4].x + lm[8].x) / 2, (lm[4].y + lm[8].y) / 2, (lm[4].z + lm[8].z) / 2)
+    : palm;
+
+  const aspect = camera.aspect;
+  const halfW = 8, halfH = halfW / aspect;
+  const target = {
+    x: (0.5 - focus.x) * 2 * halfW,
+    y: (0.5 - focus.y) * 2 * halfH,
+    z: (0.5 - focus.z) * 4
+  };
+  const a = 1 - Math.exp(-dt * 16);
+  hand.x += (target.x - hand.x) * a;
+  hand.y += (target.y - hand.y) * a;
+  hand.z += (target.z - hand.z) * a;
+  hand.active = true;
+  handGlow.visible = true;
+  handGlow.position.set(hand.x, hand.y, hand.z);
+
+  const modeName = hand.mode === 'pinch' ? '捏合' : hand.mode === 'open' ? '张手' : '中性';
+  debugEl.textContent =
+    '模式 ' + modeName + '\n' +
+    '捏合 ' + pinchDist.toFixed(3) + ' / ' + pinchRatio.toFixed(2) + '\n' +
+    '张指 ' + extended + '/4\n' +
+    'x ' + hand.x.toFixed(1) + '  y ' + hand.y.toFixed(1);
+}
+
+function updateParticles(dt) {
+  const R = hand.mode === 'pinch' ? 8.2 : 6.2;
+  const distR = hand.mode === 'open' ? R * 1.6 : R;
+
+  for (let i = 0; i < COUNT; i++) {
+    const ix = i * 3, iy = ix + 1, iz = ix + 2;
+    let vx = velocity[ix], vy = velocity[iy], vz = velocity[iz];
+
+    // 星云自身缓慢旋转
+    vx += -positions[iy] * 0.05 * dt;
+    vy += positions[ix] * 0.05 * dt;
+    // 轻微向中心回落
+    vx += -positions[ix] * 0.03 * dt;
+    vy += -positions[iy] * 0.03 * dt;
+    vz += -positions[iz] * 0.03 * dt;
+
+    if (hand.active) {
+      const dx = hand.x - positions[ix];
+      const dy = hand.y - positions[iy];
+      const dz = hand.z - positions[iz];
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz) + 0.001;
+
+      if (hand.mode === 'pinch') {
+        if (d < R) {
+          const f = (1 - d / R) * 75 * dt / d;
+          vx += dx * f; vy += dy * f; vz += dz * f;
+          const s = (1 - d / R) * 14 * dt / d;
+          vx += -dz * s; vz += dx * s;
+        }
+      } else if (hand.mode === 'open') {
+        if (d < distR) {
+          const f = -(1 - d / distR) * 42 * dt / d;
+          vx += dx * f; vy += dy * f; vz += dz * f;
+        }
+      } else if (d < 3.4) {
+        const f = (1 - d / 3.4) * 4 * dt / d;
+        vx += dx * f; vy += dy * f; vz += dz * f;
+        const s = (1 - d / 3.4) * 4 * dt / d;
+        vx += -dy * s; vy += dx * s;
+      }
+    }
+
+    const damp = Math.max(0, 1 - 0.75 * dt);
+    vx *= damp; vy *= damp; vz *= damp;
+
+    positions[ix] += vx * dt;
+    positions[iy] += vy * dt;
+    positions[iz] += vz * dt;
+
+    velocity[ix] = vx; velocity[iy] = vy; velocity[iz] = vz;
+  }
+  geometry.attributes.position.needsUpdate = true;
+}
+
+/* ---------- 渲染循环 ---------- */
+const clock = new THREE.Clock();
+function loop() {
+  requestAnimationFrame(loop);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (latestLandmarks) processHands(latestLandmarks, dt);
+  else {
+    hand.active = false;
+    hand.modeFrames = 1;
+    handGlow.visible = false;
+    debugEl.textContent = '等待手部…';
+  }
+  updateParticles(dt);
+  composer.render();
+}
+loop();
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+});
+
+/* ---------- MediaPipe 手势识别 ---------- */
+function initMediaPipe() {
+  const hands = new Hands({
+    locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}`
+  });
+  hands.setOptions({
+    maxNumHands: 1,
+    modelComplexity: 1,
+    minDetectionConfidence: 0.5,
+    minTrackingConfidence: 0.5
+  });
+  hands.onResults(results => {
+    latestLandmarks = results.multiHandLandmarks && results.multiHandLandmarks[0] || null;
+    statusEl.textContent = latestLandmarks
+      ? (hand.mode === 'pinch' ? '🤏 捏合 · 吸聚粒子' : hand.mode === 'open' ? '🖐 张手 · 推开粒子' : '✋ 手部已识别')
+      : '正在寻找手部…';
+  });
+
+  let sending = false;
+  async function detect() {
+    if (video.readyState >= 2 && !sending) {
+      sending = true;
+      try { await hands.send({ image: video }); } catch (e) { /* ignore */ }
+      sending = false;
+    }
+    requestAnimationFrame(detect);
+  }
+  detect();
+}
+
+/* ---------- 摄像头启动 ---------- */
+async function startCamera() {
+  statusEl.textContent = '正在请求摄像头权限…';
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false
+    });
+    video.srcObject = stream;
+    await video.play();
+    document.getElementById('overlay').style.display = 'none';
+    initMediaPipe();
+  } catch (e) {
+    statusEl.textContent = '⚠ 无法访问摄像头：请允许权限，或改用 localhost / HTTPS 打开。';
+  }
+}
+
+document.getElementById('start').addEventListener('click', startCamera);
+startCamera();
+</script>
+</body>
+</html>
