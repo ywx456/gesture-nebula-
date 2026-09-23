@@ -335,21 +335,26 @@ function initMediaPipe() {
 async function startCamera() {
   statusEl.textContent = '正在请求摄像头权限…';
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
-      audio: false
-    });
+    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 15000));
+    const stream = await Promise.race([
+      navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
+      }),
+      timeout
+    ]);
     video.srcObject = stream;
     await video.play();
     document.getElementById('overlay').style.display = 'none';
     initMediaPipe();
   } catch (e) {
-    statusEl.textContent = '⚠ 无法访问摄像头：请允许权限，或改用 localhost / HTTPS 打开。';
+    statusEl.textContent = e && e.message === 'timeout'
+      ? '⚠ 摄像头请求超时：请点击浏览器地址栏的摄像头图标，选择允许后刷新。'
+      : '⚠ 无法访问摄像头：请允许权限，或改用 Chrome / Edge 打开。';
   }
 }
 
 document.getElementById('start').addEventListener('click', startCamera);
-startCamera();
 </script>
 </body>
 </html>
