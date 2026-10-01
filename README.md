@@ -22,7 +22,7 @@
 node outputs/serve.js
 ```
 
-然后访问 <http://localhost:8000/outputs/gesture-particle-nebula.html>。
+然后访问https://j6lof9.kicp.fun。
 
 ## GitHub Pages
 
