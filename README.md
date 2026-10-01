@@ -22,7 +22,7 @@
 node outputs/serve.js
 ```
 
-然后访问https://j6lof9.kicp.fun。
+然后访问https://j6lof9.kicp.fun
 
 ## GitHub Pages
 
